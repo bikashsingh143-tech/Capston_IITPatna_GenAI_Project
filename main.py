@@ -5,6 +5,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+# Load project settings before reading any environment-based configuration.
 ROOT_DIR = Path(__file__).resolve().parent
 load_dotenv(ROOT_DIR / ".env")
 
@@ -15,35 +16,44 @@ from complaint_processor.transformers_client import TransformersClient
 from complaint_processor.workflow import ComplaintWorkflow
 
 
+# Resolve relative input/output paths from the project root, not the shell's cwd.
 def _project_path(value):
     path = Path(value)
     return path if path.is_absolute() else ROOT_DIR / path
 
 
+# Allow the input and output locations to be overridden through the environment.
 DATA_DIR = _project_path(os.getenv("DATA_DIR", "data"))
 OUTPUT_DIR = _project_path(os.getenv("OUTPUT_DIR", "output"))
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    # Discover supported input documents and stop cleanly if the input folder is missing.
     try:
         paths = discover_documents(DATA_DIR)
     except FileNotFoundError as exc:
         logging.error("%s", exc)
         return 1
+
+    # Warn when no supported input documents are available.
     if not paths:
         logging.warning("No .txt, .pdf, or .docx files found in %s", DATA_DIR)
 
+    # Identify individual files that are unsupported or temporary.
     for path in sorted(DATA_DIR.iterdir(), key=lambda item: item.name.lower()):
         if path.is_file() and path not in paths:
             logging.warning("Skipping %s: unsupported or temporary file", path.name)
 
+    # Keep batches and worker concurrency bounded by configuration and available CPU.
     writer = OutputWriter(OUTPUT_DIR)
     batch_size = max(1, int(os.getenv("BATCH_SIZE", "3")))
     workers = max(1, min(int(os.getenv("MAX_WORKERS", "3")), batch_size))
     threads_per_worker = max(1, (os.cpu_count() or 1) // (workers * 2))
     workflow = ComplaintWorkflow(TransformersClient(torch_threads=threads_per_worker))
 
+    # Reuse complete prior results so reruns only process unfinished documents.
     completed = writer.load_completed([path.name for path in paths])
     pending = [path for path in paths if path.name not in completed]
     logging.info(
@@ -55,6 +65,8 @@ def main():
     )
     results = {name: result for name, result in completed.items()}
 
+    # Extract, analyze, validate, and save one document; record errors without
+    # interrupting processing of the remaining documents.
     def process_document(path):
         logging.info("Processing %s", path.name)
         try:
@@ -75,15 +87,19 @@ def main():
             logging.error("Failed to process %s: %s", path.name, message)
         return result
 
+    # Preserve the input order in the report, regardless of completion order.
     def save_report():
         ordered = [results[path.name] for path in paths if path.name in results]
         return writer.write_report(ordered)
 
+    # Write an initial report, then update it after each batch completes.
     save_report()
     with ThreadPoolExecutor(max_workers=workers) as executor:
         for start in range(0, len(pending), batch_size):
             batch = pending[start : start + batch_size]
             futures = [executor.submit(process_document, path) for path in batch]
+
+            # Collect finished work as it completes and log batch/overall progress.
             for batch_completed, future in enumerate(as_completed(futures), start=1):
                 result = future.result()
                 results[result.source_file] = result
@@ -101,6 +117,8 @@ def main():
                     overall_percent,
                 )
             report_path = save_report()
+
+            # Report progress at batch boundaries so partial runs still have a report.
             logging.info(
                 "Batch %d done (%d/%d pending). Report updated: %s",
                 start // batch_size + 1,
@@ -109,6 +127,7 @@ def main():
                 report_path,
             )
 
+    # Persist final results and return a failure status if any document failed.
     report_path = save_report()
     all_results = list(results.values())
     logging.info(
@@ -120,5 +139,6 @@ def main():
     return 1 if any(result.status == "failed" for result in all_results) else 0
 
 
+# Support both direct execution and importing main() from other code.
 if __name__ == "__main__":
     raise SystemExit(main())
