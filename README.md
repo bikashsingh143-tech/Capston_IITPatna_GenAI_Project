@@ -1,103 +1,184 @@
 # AI-Powered Complaint Document Processing
 
-A batch workflow that extracts structured customer-case data, drafts a customer
-email, and creates an internal case summary for each supported document in
-`data/`. It loads the Qwen2.5-1.5B-Instruct model from the local
-`models/Qwen2.5-1.5B-Instruct` folder and runs inference on the CPU using the
-Python `transformers` library. It does not call a hosted Hugging Face inference
-service, use Ollama, or use the OpenAI API.
+Turn a folder of customer complaint documents into structured, review-ready case
+records. This Python application extracts document text, uses a locally hosted
+Qwen instruction model to analyze it, and creates a customer email and internal
+case summary for each document.
+
+> **Designed for local inference:** document analysis runs on your machine with
+> PyTorch and Hugging Face Transformers. No hosted inference API is required.
+> Keep `HF_HUB_OFFLINE=1` enabled to prevent Hugging Face Hub requests, and
+> download the model before processing documents.
+
+## What it does
+
+For each supported document, the workflow:
+
+1. Extracts text from a `.txt`, `.pdf`, or `.docx` file.
+2. Identifies key case details, such as the customer, issue, complaint category,
+   resolution, escalation requirement, and current status.
+3. Drafts a professional customer email and an internal case summary.
+4. Validates generated content against Pydantic data models.
+5. Saves structured and human-readable outputs, then updates a consolidated CSV
+   report.
+
+Generated content is based on the source document. Missing details are marked
+as unknown or unstated rather than treated as facts. Review all AI-generated
+content before sending an email or taking action on a case.
+
+## Project layout
+
+```text
+.
+├── complaint_processor/       # Document loading, workflow, models, and outputs
+├── data/                      # Input complaints (.txt, .pdf, .docx)
+├── models/                    # Local model files (download separately)
+├── output/                    # Generated reports and case files
+├── tests/                     # Unit tests
+├── main.py                    # Batch-processing entry point
+├── requirements.txt
+└── README.md
+```
+
+The repository includes sample complaint files in `data/`. The `models/` and
+`output/` directories are created or populated locally and are not committed to
+git.
 
 ## Requirements
 
-- Python 3.10 or newer
+- Python 3.10 or later
 - A CPU-compatible PyTorch installation
-- The model files in `models/Qwen2.5-1.5B-Instruct` (or another local model
-  folder configured with `HF_MODEL`); see "Download the model" below
-- Python packages from `requirements.txt` (pydantic, python-dotenv, pypdf,
-  python-docx, torch, transformers, huggingface_hub)
-- Enough memory for the selected model (the default 1.5B model needs several GB)
+- Python dependencies listed in `requirements.txt`
+- The Qwen2.5-1.5B-Instruct model downloaded to your machine
+- Several gigabytes of available memory for the default model
 
-## Setup and run
+The default model files require several gigabytes of disk space. CPU inference
+can take time; processing more documents concurrently may increase resource
+use without improving throughput.
+
+## Get started
+
+Run these commands from the project root in PowerShell:
 
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 py -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 py -m pip install -r requirements.txt
-py main.py
 ```
 
 ### Download the model
 
-The `models/` folder is not stored in git (the weights are about 3 GB). Download
-it once before running:
+Model weights are not included in the repository. Download them once into the
+default local model directory:
 
 ```powershell
-py -m pip install -r requirements.txt
-huggingface-cli download Qwen/Qwen2.5-1.5B-Instruct --local-dir models/Qwen2.5-1.5B-Instruct
+hf download Qwen/Qwen2.5-1.5B-Instruct --local-dir models/Qwen2.5-1.5B-Instruct
 ```
 
-Alternatively, use Python:
+If the `hf` command is not available in your environment, you can download with
+the Python API instead:
 
-```python
-from huggingface_hub import snapshot_download
-snapshot_download("Qwen/Qwen2.5-1.5B-Instruct", local_dir="models/Qwen2.5-1.5B-Instruct")
+```powershell
+py -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen2.5-1.5B-Instruct', local_dir='models/Qwen2.5-1.5B-Instruct')"
 ```
 
-Ensure the model files are already available locally before running the
-application. The model loader is configured for offline use below; it will not
-download missing model files.
+After downloading, confirm the model files are present locally. With
+`HF_HUB_OFFLINE=1`, the application will not fetch missing files from the Hub.
 
-Put `.txt`, `.pdf`, and/or `.docx` files in `data/`. The included
-`data/sample_complaint.txt` is a small example.
+### Configure the application
 
-## Configuration (`.env`)
-
-Settings are loaded automatically from a `.env` file in the project root
-(`python-dotenv`). Create it with this content; real environment variables take
-precedence over it. Keep `.env` out of version control (already in `.gitignore`).
+Create a `.env` file in the project root (or set these values in your shell):
 
 ```ini
 DATA_DIR=data
 OUTPUT_DIR=output
 HF_MODEL=models/Qwen2.5-1.5B-Instruct
 HF_MAX_NEW_TOKENS=512
-MAX_WORKERS=4
+MAX_WORKERS=3
+BATCH_SIZE=3
 HF_HUB_OFFLINE=1
 ```
 
-- `HF_MODEL` is the local model folder path. Despite the variable name, the
-  application uses this path to load local model files and does not send
-  inference requests to a hosted Hugging Face service.
-- `HF_HUB_OFFLINE=1` prevents attempts to fetch missing model files. The model
-  folder must therefore be present before running.
-- Use an instruction-tuned model; base models may not follow prompts reliably.
-- `MAX_WORKERS` is the number of documents processed in parallel. On CPU the
-  workers share the same cores, so more workers do not always mean faster runs.
+| Setting | Default | Description |
+| --- | --- | --- |
+| `DATA_DIR` | `data` | Folder containing input documents. |
+| `OUTPUT_DIR` | `output` | Folder for the report and generated files. |
+| `HF_MODEL` | `models/Qwen2.5-1.5B-Instruct` | Local model directory to load. |
+| `HF_MAX_NEW_TOKENS` | `512` | Maximum number of new tokens generated per response. |
+| `MAX_WORKERS` | `3` | Maximum number of documents processed concurrently. |
+| `BATCH_SIZE` | `3` | Number of documents submitted in each batch. |
+| `HF_HUB_OFFLINE` | Not set by default | Set to `1` to disable Hugging Face Hub access. |
 
-## Workflow and outputs
+Relative data and output paths are resolved from the project root. The number
+of concurrent workers is capped by the batch size. Increasing either setting
+can use more memory and CPU; tune them for your machine.
 
-For each document, the workflow:
+The `.env` file is ignored by git. Real environment variables take precedence
+over values in `.env`.
 
-1. Extracts text based on the file format.
-2. Uses Transformers to generate structured case data, a customer email, and an
-   internal summary. All three are validated against Pydantic schemas. JSON
-   generation is prompt-guided rather than grammar-constrained; output that
-   cannot be parsed or validated is recorded as a failure.
-3. Renders the email and summary from their validated fields rather than saving
-   unvalidated model responses.
-4. Saves the combined structured result under `output/structured_data/` and
-   rendered text files under `output/customer_emails/` and
-   `output/case_summaries/`.
-5. Writes a consolidated `output/final_report.csv`.
+### Add documents and run
 
-Individual unreadable or unsupported documents are recorded as failed in the
-CSV and do not stop the rest of the batch. The run exits with a non-zero status
-if any eligible document fails. PDF processing extracts embedded text; it does
-not perform OCR on scanned images.
+Place complaint documents directly in the configured input folder, then run:
 
-## Privacy
+```powershell
+py main.py
+```
 
-Documents and inference stay on the local machine. The application does not
-send document text to a hosted inference service. Model files must be made
-available locally before running.
+Supported formats are `.txt`, `.pdf`, and `.docx` (case-insensitive). Hidden
+files and temporary Microsoft Word lock files are skipped. Unsupported files
+are reported in the application log and not processed.
+
+## Output files
+
+The application writes the following files under `OUTPUT_DIR`:
+
+```text
+output/
+├── final_report.csv
+├── structured_data/
+│   └── <document>_<extension>.json
+├── customer_emails/
+│   └── <document>_<extension>.txt
+└── case_summaries/
+    └── <document>_<extension>.txt
+```
+
+- **`final_report.csv`** — one row per discovered document, with processing
+  status, extracted case fields, generated email and summary, output paths, and
+  any error message.
+- **`structured_data/`** — validated JSON containing the case, email, and
+  summary.
+- **`customer_emails/`** — rendered customer-facing email drafts.
+- **`case_summaries/`** — rendered internal summaries, including the overview,
+  issue, action taken, current status, and recommended next action.
+
+Successful documents with all three valid output files are recognized on later
+runs and skipped. The CSV report is refreshed as batches finish. A document
+that cannot be read or processed is recorded as failed, while the rest of the
+batch continues. The program exits with a non-zero status if any document in
+the run fails.
+
+## Supported document details and limitations
+
+- **Text files:** reads UTF-8 (including UTF-8 with BOM), with Windows-1252 as a
+  fallback.
+- **PDF files:** extracts embedded text only; scanned/image-only PDFs are not
+  OCR processed.
+- **Word files:** extracts paragraph and table text from `.docx` files.
+- **Generated JSON:** the model is prompted to follow a JSON schema, and the
+  response is parsed and validated. Generation is not grammar-constrained, so
+  malformed or schema-invalid output is reported as a processing failure.
+
+The model runs on the CPU. Input documents and inference are not sent to a
+hosted inference service by the application. Model downloads are a separate
+setup step; use `HF_HUB_OFFLINE=1` to ensure runtime model loading does not
+contact the Hugging Face Hub.
+
+## Run the tests
+
+With the project dependencies installed:
+
+```powershell
+py -m unittest discover -s tests -v
+```
